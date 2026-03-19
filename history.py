@@ -27,3 +27,11 @@
 %runfile 'C:/Users/余葵/.spyder-py3/temp.py' --wdir
 %runfile 'C:/Users/余葵/.spyder-py3/visualize.py' --wdir
 %runfile 'C:/Users/余葵/.spyder-py3/agent_core.py' --wdir
+
+## ---(Thu Mar 19 12:50:52 2026)---
+%runfile 'C:/Users/余葵/.spyder-py3/temp.py' --wdir
+%runfile 'C:/Users/余葵/.spyder-py3/train_xgb_monthly.py' --wdir
+%runfile 'C:/Users/余葵/.spyder-py3/untitled1.py' --wdir
+%runfile 'C:/Users/余葵/.spyder-py3/train_linear_monthly.py' --wdir
+%runfile 'C:/Users/余葵/.spyder-py3/agent_core.py' --wdir
+%runfile 'C:/Users/余葵/.spyder-py3/temp.py' --wdir

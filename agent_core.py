@@ -29,45 +29,44 @@ llm = ChatOpenAI(
     streaming=True
 )
 
-# 加载已训练的 XGBoost 模型和标准化器
-scaler = joblib.load('scaler.pkl')
-xgb_model = joblib.load('xgb_model.pkl')
+# ========== 加载已训练的模型 ==========
+linear_model = joblib.load('linear_monthly.pkl') if os.path.exists('linear_monthly.pkl') else None
+ridge_model = joblib.load('ridge_monthly.pkl') if os.path.exists('ridge_monthly.pkl') else None
+xgb_model = joblib.load('xgb_tuned_monthly.pkl') if os.path.exists('xgb_tuned_monthly.pkl') else None
+# 可根据需要加载其他模型
 
 def model_evaluate(y_true, y_pred):
     mae = mean_absolute_error(y_true, y_pred)
     rmse = np.sqrt(mean_squared_error(y_true, y_pred))
     r2 = r2_score(y_true, y_pred)
-    return {'MAE': round(mae, 4), 'RMSE': round(rmse, 4), 'R²': round(r2, 4)}
+    return {'MAE': round(mae,4), 'RMSE': round(rmse,4), 'R²': round(r2,4)}
 
-def extract_path(input_str):
-    """从可能的带参数名的字符串中提取文件路径，去除所有空白和引号"""
-    s = input_str.strip()
-    # 去除可能存在的换行符和多余空格
+def clean_input(s):
+    """清理输入字符串，去除引号、换行符和多余字符"""
+    s = s.strip()
     s = s.replace('\n', '').replace('\r', '')
-    # 如果字符串被引号包围，去除引号
+    # 去除首尾的引号
     if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
         s = s[1:-1]
-    # 如果包含 '='，取等号后面的部分作为路径
-    if '=' in s:
-        s = s.split('=')[-1].strip()
-    # 如果包含逗号，取第一个逗号前的部分（可能是路径）
-    if ',' in s:
-        s = s.split(',')[0].strip()
+    # 去除可能残留的 'Observation' 字样
+    s = s.replace('Observation', '').strip()
     return s
 
 @tool
 def data_process_and_feature_extract(data_path: str) -> str:
-    """执行数据预处理和特征提取，输出特征文件。"""
-    return "特征提取完成，数据已保存为 featured_data.csv"
+    """数据预处理与特征提取（此处返回模拟信息，实际可调用外部脚本）"""
+    path = clean_input(data_path)
+    # 实际应用中可调用预处理脚本生成 featured_monthly.csv
+    return "特征提取完成，数据已保存为 featured_monthly.csv"
 
 @tool
 def data_analysis(input_str: str) -> str:
-    """对特征数据进行描述性统计、相关性分析和平稳性检验。输入应为CSV文件路径。"""
+    """数据分析：描述性统计、相关性、平稳性检验"""
     try:
-        clean_path = extract_path(input_str)
-        if not os.path.exists(clean_path):
-            return f"分析失败：文件 {clean_path} 不存在"
-        data = pd.read_csv(clean_path, index_col=0, parse_dates=True)
+        path = clean_input(input_str)
+        if not os.path.exists(path):
+            path = 'featured_monthly.csv'
+        data = pd.read_csv(path, index_col=0, parse_dates=True)
         numeric_data = data.select_dtypes(include=[np.number])
         stats = numeric_data.describe().round(4).to_string()
         corr = numeric_data.corr()['yield_10y'].sort_values(ascending=False).round(4).to_string()
@@ -80,60 +79,71 @@ def data_analysis(input_str: str) -> str:
 
 @tool
 def yield_rate_predict(input_str: str) -> str:
-    """使用XGBoost模型对收益率进行预测，并返回性能指标。输入格式: 'data_path,model_type'，其中model_type可省略，默认xgb。"""
+    """
+    收益率预测。输入格式: 'data_path,model_type'
+    model_type 可选: linear / ridge / xgb （默认 linear）
+    """
     try:
-        s = input_str.strip().replace('\n', '').replace('\r', '')
-        # 如果包含 'data_path='，提取等号后的内容
-        if 'data_path=' in s:
-            parts = s.split(',')
-            path_part = parts[0].split('=')[-1].strip()
-            model_part = parts[1].split('=')[-1].strip() if len(parts) > 1 else 'xgb'
+        s = clean_input(input_str)
+        # 解析路径和模型类型
+        parts = s.split(',')
+        path = parts[0].strip()
+        if len(parts) > 1:
+            model_type = parts[1].strip().lower()
         else:
-            parts = s.split(',')
-            path_part = parts[0].strip()
-            model_part = parts[1].strip() if len(parts) > 1 else 'xgb'
-        # 去除可能的引号
-        path_part = path_part.strip("'\"")
-        if not os.path.exists(path_part):
-            return f"预测失败：文件 {path_part} 不存在"
-        data = pd.read_csv(path_part, index_col=0, parse_dates=True)
-        numeric_cols = data.select_dtypes(include=[np.number]).columns.tolist()
-        feature_cols = [c for c in numeric_cols if c != 'yield_10y']
+            model_type = 'linear'
+
+        # 如果路径不存在，尝试默认文件
+        if not os.path.exists(path):
+            path = 'featured_monthly.csv'
+            if not os.path.exists(path):
+                return f"预测失败：数据文件 {path} 不存在"
+
+        # 读取数据
+        data = pd.read_csv(path, index_col=0, parse_dates=True)
+        # 特征列：排除目标变量 yield_10y
+        feature_cols = [c for c in data.select_dtypes(include=[np.number]).columns if c != 'yield_10y']
         X = data[feature_cols]
-        y_true = data['yield_10y'].values
-        y_pred = xgb_model.predict(X)
+        y_true = data['yield_10y']
+
+        # 根据模型类型选择模型
+        if model_type == 'linear' and linear_model is not None:
+            y_pred = linear_model.predict(X)
+            model_name = "线性回归"
+        elif model_type == 'ridge' and ridge_model is not None:
+            y_pred = ridge_model.predict(X)
+            model_name = "岭回归"
+        elif model_type == 'xgb' and xgb_model is not None:
+            y_pred = xgb_model.predict(X)
+            model_name = "XGBoost"
+        else:
+            return f"不支持的模型类型或模型未加载: {model_type}"
+
         metrics = model_evaluate(y_true, y_pred)
-        result_df = pd.DataFrame({'date': data.index, 'actual': y_true, 'pred': y_pred})
+        result = pd.DataFrame({'date': data.index, 'actual': y_true, 'pred': y_pred})
         out_path = 'agent_predict_results.csv'
-        result_df.to_csv(out_path, index=False)
-        return f"XGBoost预测完成，结果已保存为 {out_path}：MAE={metrics['MAE']}, RMSE={metrics['RMSE']}, R²={metrics['R²']}"
+        result.to_csv(out_path, index=False)
+        return f"{model_name} 预测完成，结果已保存为 {out_path}：MAE={metrics['MAE']}, RMSE={metrics['RMSE']}, R²={metrics['R²']}"
     except Exception as e:
         return f"预测失败：{str(e)}"
 
 @tool
 def predict_result_visualize(input_str: str) -> str:
-    """读取预测结果文件，生成交互式HTML可视化图表。输入应为结果文件路径。"""
+    """可视化预测结果。输入应为结果文件路径，默认使用 agent_predict_results.csv"""
     try:
         import plotly.graph_objects as go
-        clean_path = extract_path(input_str)
-        # 如果指定文件不存在，尝试使用默认文件名
-        if not os.path.exists(clean_path):
-            default_path = 'agent_predict_results.csv'
-            if os.path.exists(default_path):
-                clean_path = default_path
-                msg = f"指定文件不存在，使用默认文件 {default_path} 进行可视化。"
-            else:
-                return f"可视化失败：文件 {clean_path} 不存在，且默认文件 {default_path} 也不存在。"
-        else:
-            msg = ""
-        data = pd.read_csv(clean_path, parse_dates=['date'])
+        path = clean_input(input_str)
+        if not os.path.exists(path):
+            path = 'agent_predict_results.csv'
+            if not os.path.exists(path):
+                return "可视化失败：未找到预测结果文件"
+        data = pd.read_csv(path, parse_dates=['date'])
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=data['date'], y=data['actual'], name='实际值'))
         fig.add_trace(go.Scatter(x=data['date'], y=data['pred'], name='预测值', line=dict(dash='dash')))
         fig.update_layout(title="收益率预测对比", xaxis_title="日期", yaxis_title="收益率")
-        html_path = "predict_visual.html"
-        fig.write_html(html_path)
-        return msg + f"可视化已保存至 {html_path}"
+        fig.write_html("predict_visual.html")
+        return "可视化已保存至 predict_visual.html"
     except Exception as e:
         return f"可视化失败：{str(e)}"
 
@@ -143,12 +153,12 @@ react_template = """Answer the following questions as best you can. You have acc
 
 {tools}
 
-When using a tool, the Action Input must be a simple string, without parameter names. Examples:
-- For data_analysis: "featured_data.csv"
-- For yield_rate_predict: "featured_data.csv,xgb"  (comma separated, second part optional)
+When using a tool, the Action Input must be a simple string without extra quotes. Examples:
+- For data_analysis: "featured_monthly.csv"
+- For yield_rate_predict: "featured_monthly.csv,linear" (or "featured_monthly.csv,ridge", "featured_monthly.csv,xgb")
 - For predict_result_visualize: "agent_predict_results.csv"
 
-Use the following format:
+Use the format:
 
 Question: the input question you must answer
 Thought: you should always think about what to do
@@ -167,8 +177,8 @@ Thought: {agent_scratchpad}"""
 prompt = PromptTemplate.from_template(react_template)
 
 agent = create_react_agent(llm, tools, prompt)
-agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True, handle_parsing_errors=True, max_iterations=20)
+agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True, handle_parsing_errors=True, max_iterations=5)
 
 if __name__ == "__main__":
-    result = agent_executor.invoke({"input": "基于featured_data.csv完成收益率预测并可视化"})
+    result = agent_executor.invoke({"input": "基于featured_monthly.csv使用岭回归模型预测收益率并可视化"})
     print(result["output"])
